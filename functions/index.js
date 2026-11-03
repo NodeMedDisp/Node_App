@@ -406,6 +406,71 @@ exports.declinePatientInvite = onCall(async (request) => {
   return {declined: true};
 });
 
+// Patient-initiated development unlink. Never delete medication/recovery data.
+// The callable may be used only by the authenticated owner of the link.
+exports.disconnectMyPatientPlan = onCall(async (request) => {
+  const {auth} = requireVerifiedEmail(request);
+  const linkRef = db.doc(`patientLinks/${auth.uid}`);
+  const now = Timestamp.now();
+
+  const result = await db.runTransaction(async (transaction) => {
+    const linkSnapshot = await transaction.get(linkRef);
+    if (!linkSnapshot.exists) {
+      return {disconnected: false};
+    }
+
+    const link = linkSnapshot.data();
+    if (!link.clinicId || !link.patientId) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The current patient connection is incomplete.",
+      );
+    }
+
+    const patientRef = db.doc(
+      `clinics/${link.clinicId}/patients/${link.patientId}`,
+    );
+    const inviteRef = typeof link.inviteId === "string" && link.inviteId
+      ? db.doc(`patientInvites/${link.inviteId}`)
+      : null;
+    const [patientSnapshot, inviteSnapshot] = await Promise.all([
+      transaction.get(patientRef),
+      inviteRef ? transaction.get(inviteRef) : Promise.resolve(null),
+    ]);
+
+    // Only remove the reverse link if it still belongs to this account.
+    if (patientSnapshot.exists &&
+        patientSnapshot.data().linkedPatientUid === auth.uid) {
+      transaction.update(patientRef, {
+        linkedPatientUid: FieldValue.delete(),
+        linkedPatientEmail: FieldValue.delete(),
+        linkedAt: FieldValue.delete(),
+        updatedAt: now,
+      });
+    }
+
+    // Preserve invitation history while recording the disconnection.
+    if (inviteRef && inviteSnapshot && inviteSnapshot.exists &&
+        inviteSnapshot.data().acceptedByUid === auth.uid &&
+        inviteSnapshot.data().status === "accepted") {
+      transaction.update(inviteRef, {
+        status: "disconnected",
+        disconnectedAt: now,
+        updatedAt: now,
+      });
+    }
+
+    transaction.delete(linkRef);
+    return {disconnected: true};
+  });
+
+  logger.info("Patient disconnected recovery plan", {
+    patientUid: auth.uid,
+    disconnected: result.disconnected,
+  });
+  return result;
+});
+
 exports.savePatientRecoveryProgress = onCall(async (request) => {
   const {auth} = requireVerifiedEmail(request);
   const data = request.data || {};

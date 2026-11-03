@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -217,7 +218,7 @@ class _HomePageState extends State<HomePage> {
             '${invite.providerEmail.isEmpty ? 'A provider' : invite.providerEmail} '
             'invited you to connect to the recovery plan for '
             '${invite.patientDisplayName}.\n\n'
-            'Accepting permanently links this account to that plan so you and '
+            'Accepting links this account to that plan so you and '
             'your provider can view the same calendar, medication activity, '
             'streaks, and tokens.',
           ),
@@ -272,6 +273,57 @@ class _HomePageState extends State<HomePage> {
 
     if (mounted) {
       _showNextInvite(cubit.state.pendingInvites);
+    }
+  }
+
+  Future<void> _confirmDisconnectPlan() async {
+    if (_dialogOpen) return;
+
+    final cubit = context.read<PatientCubit>();
+    final currentLink = cubit.state.link;
+    if (currentLink == null || cubit.state.saving) return;
+
+    _dialogOpen = true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Disconnect from this recovery plan?'),
+        content: Text(
+          'Disconnect this account from ${currentLink.patientDisplayName}? '
+          'The previous plan, medications, and recovery history will stay '
+          'with the clinic. You can then accept a different invitation.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Disconnect'),
+          ),
+        ],
+      ),
+    );
+    _dialogOpen = false;
+
+    if (!mounted || confirmed != true) return;
+
+    try {
+      await cubit.disconnectPlan();
+      if (!mounted) return;
+
+      // Previously dismissed invitations can be offered again after unlinking.
+      _shownInviteIds.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Plan disconnected. You can accept a new invitation.'),
+        ),
+      );
+      await cubit.refreshInvites();
+    } catch (_) {
+      // PatientCubit reports any error through PatientState.
     }
   }
 
@@ -366,6 +418,17 @@ class _HomePageState extends State<HomePage> {
                     ),
                     SizedBox(height: 8.h),
                     _buildConnectionCard(),
+                    // Development-only shortcut for trying another invite.
+                    if (kDebugMode && state.link != null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed:
+                              state.saving ? null : _confirmDisconnectPlan,
+                          icon: const Icon(Icons.link_off),
+                          label: const Text('Disconnect Plan (DEV)'),
+                        ),
+                      ),
                     SizedBox(height: 8.h),
                     Expanded(
                       child: _buildPatientContent(state),
@@ -483,11 +546,12 @@ class _HomePageState extends State<HomePage> {
       key: ValueKey(
         'patient:${state.link!.clinicId}:${state.link!.patientId}',
       ),
-      dataOwnerId: profile.id,
+      // Scope locally cached activity by both clinic and patient, so a
+      // different clinic using the same patient ID cannot display old data.
+      dataOwnerId: '${state.link!.clinicId}/${profile.id}',
       prompts: state.prompts,
       medications: state.medications,
       StartDate: profile.startDate ?? DateTime.now(),
-      externalFocusDay: profile.latestEntryDate,
       externalRecoveryProgress: state.recoveryMap,
       bluetoothRefreshToken: _bluetoothRefreshToken,
       useLocalRecoveryCache: true,

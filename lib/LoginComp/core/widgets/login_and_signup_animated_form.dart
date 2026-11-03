@@ -62,14 +62,18 @@ class _EmailAndPasswordState extends State<EmailAndPassword> {
       key: formKey,
       child: Column(
         children: [
-          SizedBox(
-            height: MediaQuery.of(context).size.height / 8,
-            child: Image.asset(
-              'assets/images/NodeLogo.png', // Replace with your image path
-              fit: BoxFit.contain,
+          // LoginScreen already displays the NODE logo above the form.
+          // Keep this logo for sign-up and password creation screens only.
+          if (widget.isSignUpPage == true || widget.isPasswordPage == true) ...[
+            SizedBox(
+              height: MediaQuery.of(context).size.height / 8,
+              child: Image.asset(
+                'assets/images/NodeLogo.png',
+                fit: BoxFit.contain,
+              ),
             ),
-          ),
-          Gap(20.h),
+            Gap(20.h),
+          ],
           nameField(),
           emailField(),
           passwordField(),

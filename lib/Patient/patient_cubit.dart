@@ -163,6 +163,30 @@ class PatientCubit extends Cubit<PatientState> {
     );
   }
 
+  Future<void> disconnectPlan() async {
+    await _runMutation(
+      'Could not disconnect the recovery plan',
+      () => repository.disconnectPlan(),
+    );
+
+    if (isClosed) return;
+    await _stopPlanListeners();
+    if (isClosed) return;
+
+    // Remove the former patient's information immediately. The link watcher
+    // will also receive the Firestore deletion and keep the UI in sync.
+    emit(state.copyWith(
+      loading: false,
+      clearLink: true,
+      clearProfile: true,
+      medications: const [],
+      prompts: const [],
+      recoveryMap: const {},
+      clearError: true,
+    ));
+    unawaited(_refreshInvitesQuietly());
+  }
+
   Future<void> saveRecoveryProgress({
     required DateTime date,
     required List<Map<String, dynamic>> entries,

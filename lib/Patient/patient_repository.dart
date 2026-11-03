@@ -142,6 +142,12 @@ class FirestorePatientRepository {
     );
   }
 
+  Future<void> disconnectPlan() async {
+    _requireUser();
+    final callable = functions.httpsCallable('disconnectMyPatientPlan');
+    await callable.call<Map<String, dynamic>>();
+  }
+
   Stream<PatientProfile?> watchPatientProfile(PatientPlanLink link) {
     return _patientDocument(link).snapshots().map((snapshot) {
       if (!snapshot.exists) {

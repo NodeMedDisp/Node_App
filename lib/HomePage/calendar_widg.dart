@@ -231,7 +231,8 @@ class CalendarWidgetState extends State<CalendarWidget> {
   void initState() {
     super.initState();
 
-    _focusedDay = widget.externalFocusDay ?? widget.StartDate;
+    // Default the visible month and selected date to today, not plan start.
+    _focusedDay = widget.externalFocusDay ?? DateTime.now();
     _selectedDay = _focusedDay;
 
     if (widget.useLocalRecoveryCache) {
@@ -270,7 +271,7 @@ class CalendarWidgetState extends State<CalendarWidget> {
         '${oldWidget.dataOwnerId} -> ${widget.dataOwnerId}',
       );
 
-      _focusedDay = widget.externalFocusDay ?? widget.StartDate;
+      _focusedDay = widget.externalFocusDay ?? DateTime.now();
 
       _selectedDay = _focusedDay;
 

@@ -568,7 +568,6 @@ class _ProviderMainScreenState extends State<ProviderMainScreen> {
                           prompts: state.selectedPrompts,
                           medications: state.selectedMedications,
                           StartDate: selectedUser.startDate ?? DateTime.now(),
-                          externalFocusDay: selectedUser.latestEntryDate,
                           externalRecoveryProgress: state.recoveryMap,
                           useLocalRecoveryCache: false,
                           showProgramActions: false,
