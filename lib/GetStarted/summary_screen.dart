@@ -14,6 +14,9 @@ import '../models/medication.dart';
 import '../models/counseling_question.dart';
 import '../Bluetooth/recovery_program_file_formatter.dart';
 import '../Bluetooth/node_ble_file_transfer_service.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import '../LoginComp/logic/provider/provider_cubit.dart';
+import '../Rewards/node_reward_progress.dart';
 
 class RecoverySummaryScreen extends StatefulWidget {
   final List<CounselingQuestion> prompts;
@@ -43,7 +46,7 @@ class _RecoverySummaryScreenState extends State<RecoverySummaryScreen> {
     );
   }
 
-  Future<String> _saveDataToFile() async {
+  Future<String> _saveDataToFile(NodeRewardProgress rewards) async {
     try {
       final directory = await getApplicationDocumentsDirectory();
       final file = File('${directory.path}/user_responses.txt');
@@ -51,6 +54,7 @@ class _RecoverySummaryScreenState extends State<RecoverySummaryScreen> {
       final fileContent = RecoveryProgramFileFormatter.build(
         medications: widget.medications,
         prompts: widget.prompts,
+        rewardProgress: rewards,
       );
 
       await file.writeAsString(
@@ -115,7 +119,28 @@ class _RecoverySummaryScreenState extends State<RecoverySummaryScreen> {
                         throw StateError(
                             'No NODE device is connected. Nothing was sent.');
                       }
-                      final fileContent = await _saveDataToFile();
+                      // This legacy setup screen must not overwrite an
+                      // existing device with an unknown reward balance.
+                      ProviderCubit? provider;
+                      try {
+                        provider = context.read<ProviderCubit>();
+                      } catch (_) {
+                        // Not opened from a provider's clinic session.
+                      }
+                      final clinicId = provider?.activeClinicId;
+                      final patientId = provider?.state.selectedUser?.id;
+                      if (clinicId == null || patientId == null) {
+                        throw StateError(
+                          'Open the Provider Dashboard, select the patient, '
+                          'and program NODE there to preserve reward totals.',
+                        );
+                      }
+                      final rewards = await const NodeRewardProgressStore()
+                          .loadForProgramming(
+                        clinicId: clinicId,
+                        patientId: patientId,
+                      );
+                      final fileContent = await _saveDataToFile(rewards);
                       await sendFileToDevice(device, fileContent);
                       if (!context.mounted) return;
                       Navigator.pushNamedAndRemoveUntil(

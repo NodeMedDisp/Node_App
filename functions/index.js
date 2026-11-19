@@ -643,3 +643,77 @@ exports.savePatientRecoveryProgress = onCall(async (request) => {
 
   return {saved: sanitizedEntries.length, date: dateKey};
 });
+
+// Sync a whole NODE reward snapshot, never an arbitrary token increment.
+// Firmware must persist and increment the revision for EVERY reward change;
+// stale/replayed logs and old programming snapshots cannot overwrite new ones.
+exports.syncNodeRewardProgress = onCall(async (request) => {
+  const auth = requireAuthenticated(request);
+  const data = request.data || {};
+  const clinicId = requireString(data, "clinicId", "Clinic ID", 150);
+  const patientId = requireString(data, "patientId", "Patient ID", 150);
+  if (clinicId.includes("/") || patientId.includes("/")) {
+    throw new HttpsError("invalid-argument", "Clinic and patient IDs are invalid.");
+  }
+
+  function checkInteger(field, max) {
+    const value = data[field];
+    if (!Number.isSafeInteger(value) || value < 0 || value > max) {
+      throw new HttpsError("invalid-argument", `${field} is invalid.`);
+    }
+    return value;
+  }
+
+  const revision = checkInteger("revision", 1000000000000);
+  const tokens = checkInteger("tokens", 1000000000);
+  const currentStreak = checkInteger("currentStreak", 1000000);
+  const bestStreak = checkInteger("bestStreak", 1000000);
+  if (bestStreak < currentStreak) {
+    throw new HttpsError("invalid-argument", "Best streak cannot be smaller than current streak.");
+  }
+
+  const patientRef = db.doc(`clinics/${clinicId}/patients/${patientId}`);
+  const rewardsRef = patientRef.collection("rewardState").doc("current");
+  const memberRef = db.doc(`clinics/${clinicId}/members/${auth.uid}`);
+  const linkRef = db.doc(`patientLinks/${auth.uid}`);
+
+  return db.runTransaction(async (transaction) => {
+    const [patient, previous, membership, link] = await Promise.all([
+      transaction.get(patientRef),
+      transaction.get(rewardsRef),
+      transaction.get(memberRef),
+      transaction.get(linkRef),
+    ]);
+
+    if (!patient.exists) {
+      throw new HttpsError("not-found", "The recovery plan no longer exists.");
+    }
+    const isProvider = membership.exists && membership.data().active === true;
+    const isPatient = link.exists &&
+      link.data().permanent === true &&
+      link.data().clinicId === clinicId &&
+      link.data().patientId === patientId &&
+      patient.data().linkedPatientUid === auth.uid;
+    if (!isProvider && !isPatient) {
+      throw new HttpsError("permission-denied", "This patient is not linked to your account.");
+    }
+
+    const currentRevision = previous.exists &&
+      Number.isSafeInteger(previous.data().revision)
+      ? previous.data().revision : -1;
+    if (revision <= currentRevision) {
+      return {saved: false, revision: currentRevision};
+    }
+
+    transaction.set(rewardsRef, {
+      revision,
+      tokens,
+      currentStreak,
+      bestStreak,
+      syncedByUid: auth.uid,
+      source: "node-ble-log",
+      updatedAt: Timestamp.now(),
+    });
+    return {saved: true, revision};
+  });
+});

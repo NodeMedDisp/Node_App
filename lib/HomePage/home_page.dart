@@ -13,6 +13,7 @@ import '../LoginComp/routing/routes.dart';
 import '../Patient/patient_cubit.dart';
 import '../Patient/patient_models.dart';
 import 'calendar_widg.dart';
+import '../Rewards/node_reward_progress.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -429,6 +430,17 @@ class _HomePageState extends State<HomePage> {
                           label: const Text('Disconnect Plan (DEV)'),
                         ),
                       ),
+                    if (state.link != null)
+                      Padding(
+                        padding: EdgeInsets.only(bottom: 8.h),
+                        child: NodeRewardProgressPanel(
+                          key: ValueKey(
+                            'rewards:${state.link!.clinicId}/${state.link!.patientId}',
+                          ),
+                          clinicId: state.link!.clinicId,
+                          patientId: state.link!.patientId,
+                        ),
+                      ),
                     SizedBox(height: 8.h),
                     Expanded(
                       child: _buildPatientContent(state),
@@ -556,6 +568,13 @@ class _HomePageState extends State<HomePage> {
       bluetoothRefreshToken: _bluetoothRefreshToken,
       useLocalRecoveryCache: true,
       showProgramActions: false,
+      onRewardProgressReceived: (progress) {
+        return const NodeRewardProgressStore().syncFromDevice(
+          clinicId: state.link!.clinicId,
+          patientId: state.link!.patientId,
+          progress: progress,
+        );
+      },
       onRecoveryProgressReceived: (date, entries) {
         return context.read<PatientCubit>().saveRecoveryProgress(
               date: date,

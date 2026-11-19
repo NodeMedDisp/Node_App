@@ -18,6 +18,7 @@ import 'dart:async';
 import 'package:path_provider/path_provider.dart';
 import '../models/medication.dart';
 import '../models/counseling_question.dart';
+import '../Rewards/node_reward_progress.dart';
 
 class CalendarWidget extends StatefulWidget {
   final List<CounselingQuestion> prompts;
@@ -44,6 +45,10 @@ class CalendarWidget extends StatefulWidget {
     List<Map<String, dynamic>> entries,
   )? onRecoveryProgressReceived;
 
+  /// Called when NODE sends a complete reward-state snapshot in its log.
+  final Future<void> Function(NodeRewardProgress progress)?
+      onRewardProgressReceived;
+
   const CalendarWidget({
     super.key,
     required this.prompts,
@@ -56,6 +61,7 @@ class CalendarWidget extends StatefulWidget {
     this.useLocalRecoveryCache = true,
     this.showProgramActions = false,
     this.onRecoveryProgressReceived,
+    this.onRewardProgressReceived,
   });
 
   @override
@@ -69,6 +75,7 @@ class CalendarWidgetState extends State<CalendarWidget> {
   BluetoothCharacteristic? fileCharacteristic;
   StreamSubscription<List<int>>? _bleValueSubscription;
   String fileContent = "";
+  int _lastReportedRewardRevision = -1;
 
   Map<DateTime, List<Map<String, dynamic>>> recoveryProgress = {};
 
@@ -266,6 +273,8 @@ class CalendarWidgetState extends State<CalendarWidget> {
     }
 
     if (patientChanged) {
+      fileContent = '';
+      _lastReportedRewardRevision = -1;
       debugPrint(
         'CALENDAR: Data owner changed '
         '${oldWidget.dataOwnerId} -> ${widget.dataOwnerId}',
@@ -506,6 +515,24 @@ class CalendarWidgetState extends State<CalendarWidget> {
   }
 
   void _parseProgressData(String progressData) {
+    final rewards = NodeRewardProgress.fromDeviceLog(progressData);
+    final rewardCallback = widget.onRewardProgressReceived;
+    if (rewards != null &&
+        rewardCallback != null &&
+        rewards.revision > _lastReportedRewardRevision) {
+      final revision = rewards.revision;
+      _lastReportedRewardRevision = revision;
+      unawaited(rewardCallback(rewards).catchError(
+        (Object error, StackTrace stackTrace) {
+          if (_lastReportedRewardRevision == revision) {
+            _lastReportedRewardRevision = revision - 1;
+          }
+          debugPrint('CALENDAR: Could not sync reward totals: $error');
+          debugPrintStack(stackTrace: stackTrace);
+        },
+      ));
+    }
+
     final lines = progressData.split('\n');
     DateTime? currentDate;
     for (String rawLine in lines) {

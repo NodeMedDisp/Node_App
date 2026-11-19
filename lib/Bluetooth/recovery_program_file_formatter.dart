@@ -2,6 +2,7 @@ import '../models/counseling_question.dart';
 import '../models/medication.dart';
 import '../models/medication_schedule.dart';
 import '../models/prompt_schedule.dart';
+import '../Rewards/node_reward_progress.dart';
 
 /// Generates the exact configuration-file format understood by NODE.
 ///
@@ -17,6 +18,7 @@ class RecoveryProgramFileFormatter {
     required List<CounselingQuestion> prompts,
     DateTime? generatedAt,
     DateTime? fallbackStartDate,
+    NodeRewardProgress? rewardProgress,
   }) {
     final timestamp = generatedAt ?? DateTime.now();
     final transferMedications = MedicationSchedule.forDeviceTransfer(
@@ -37,6 +39,9 @@ class RecoveryProgramFileFormatter {
     final buffer = StringBuffer();
 
     buffer.writeln('Current Time: ${_formatDateTime(timestamp)}');
+    if (rewardProgress != null) {
+      buffer.writeln(rewardProgress.toWireLine());
+    }
     buffer.writeln();
 
     for (final medication in transferMedications) {

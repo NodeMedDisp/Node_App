@@ -79,6 +79,14 @@ service cloud.firestore {
           // the backend can verify the permanent link and validate each entry.
           allow create, update, delete: if isActiveClinicMember(clinicId);
         }
+
+        // Reward snapshots are readable by the same two roles, but can only
+        // be written by the validating syncNodeRewardProgress Cloud Function.
+        match /rewardState/{rewardDocumentId} {
+          allow read: if isActiveClinicMember(clinicId)
+              || isLinkedPatient(clinicId, patientId);
+          allow create, update, delete: if false;
+        }
       }
     }
 

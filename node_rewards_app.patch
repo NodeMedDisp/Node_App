@@ -1,0 +1,742 @@
+diff --git a/lib/Bluetooth/recovery_program_file_formatter.dart b/lib/Bluetooth/recovery_program_file_formatter.dart
+--- a/lib/Bluetooth/recovery_program_file_formatter.dart
++++ b/lib/Bluetooth/recovery_program_file_formatter.dart
+@@ -2,6 +2,7 @@
+ import '../models/medication.dart';
+ import '../models/medication_schedule.dart';
+ import '../models/prompt_schedule.dart';
++import '../Rewards/node_reward_progress.dart';
+ 
+ /// Generates the exact configuration-file format understood by NODE.
+ ///
+@@ -17,6 +18,7 @@
+     required List<CounselingQuestion> prompts,
+     DateTime? generatedAt,
+     DateTime? fallbackStartDate,
++    NodeRewardProgress? rewardProgress,
+   }) {
+     final timestamp = generatedAt ?? DateTime.now();
+     final transferMedications = MedicationSchedule.forDeviceTransfer(
+@@ -37,6 +39,9 @@
+     final buffer = StringBuffer();
+ 
+     buffer.writeln('Current Time: ${_formatDateTime(timestamp)}');
++    if (rewardProgress != null) {
++      buffer.writeln(rewardProgress.toWireLine());
++    }
+     buffer.writeln();
+ 
+     for (final medication in transferMedications) {
+diff --git a/lib/HomePage/calendar_widg.dart b/lib/HomePage/calendar_widg.dart
+--- a/lib/HomePage/calendar_widg.dart
++++ b/lib/HomePage/calendar_widg.dart
+@@ -18,6 +18,7 @@
+ import 'package:path_provider/path_provider.dart';
+ import '../models/medication.dart';
+ import '../models/counseling_question.dart';
++import '../Rewards/node_reward_progress.dart';
+ 
+ class CalendarWidget extends StatefulWidget {
+   final List<CounselingQuestion> prompts;
+@@ -43,6 +44,10 @@
+     DateTime date,
+     List<Map<String, dynamic>> entries,
+   )? onRecoveryProgressReceived;
++
++  /// Called when NODE sends a complete reward-state snapshot in its log.
++  final Future<void> Function(NodeRewardProgress progress)?
++      onRewardProgressReceived;
+ 
+   const CalendarWidget({
+     super.key,
+@@ -56,6 +61,7 @@
+     this.useLocalRecoveryCache = true,
+     this.showProgramActions = false,
+     this.onRecoveryProgressReceived,
++    this.onRewardProgressReceived,
+   });
+ 
+   @override
+@@ -69,6 +75,7 @@
+   BluetoothCharacteristic? fileCharacteristic;
+   StreamSubscription<List<int>>? _bleValueSubscription;
+   String fileContent = "";
++  int _lastReportedRewardRevision = -1;
+ 
+   Map<DateTime, List<Map<String, dynamic>>> recoveryProgress = {};
+ 
+@@ -266,6 +273,8 @@
+     }
+ 
+     if (patientChanged) {
++      fileContent = '';
++      _lastReportedRewardRevision = -1;
+       debugPrint(
+         'CALENDAR: Data owner changed '
+         '${oldWidget.dataOwnerId} -> ${widget.dataOwnerId}',
+@@ -506,6 +515,24 @@
+   }
+ 
+   void _parseProgressData(String progressData) {
++    final rewards = NodeRewardProgress.fromDeviceLog(progressData);
++    final rewardCallback = widget.onRewardProgressReceived;
++    if (rewards != null &&
++        rewardCallback != null &&
++        rewards.revision > _lastReportedRewardRevision) {
++      final revision = rewards.revision;
++      _lastReportedRewardRevision = revision;
++      unawaited(rewardCallback(rewards).catchError(
++        (Object error, StackTrace stackTrace) {
++          if (_lastReportedRewardRevision == revision) {
++            _lastReportedRewardRevision = revision - 1;
++          }
++          debugPrint('CALENDAR: Could not sync reward totals: $error');
++          debugPrintStack(stackTrace: stackTrace);
++        },
++      ));
++    }
++
+     final lines = progressData.split('\n');
+     DateTime? currentDate;
+     for (String rawLine in lines) {
+diff --git a/lib/HomePage/home_page.dart b/lib/HomePage/home_page.dart
+--- a/lib/HomePage/home_page.dart
++++ b/lib/HomePage/home_page.dart
+@@ -13,6 +13,7 @@
+ import '../Patient/patient_cubit.dart';
+ import '../Patient/patient_models.dart';
+ import 'calendar_widg.dart';
++import '../Rewards/node_reward_progress.dart';
+ 
+ class HomePage extends StatefulWidget {
+   const HomePage({super.key});
+@@ -429,6 +430,17 @@
+                           label: const Text('Disconnect Plan (DEV)'),
+                         ),
+                       ),
++                    if (state.link != null)
++                      Padding(
++                        padding: EdgeInsets.only(bottom: 8.h),
++                        child: NodeRewardProgressPanel(
++                          key: ValueKey(
++                            'rewards:${state.link!.clinicId}/${state.link!.patientId}',
++                          ),
++                          clinicId: state.link!.clinicId,
++                          patientId: state.link!.patientId,
++                        ),
++                      ),
+                     SizedBox(height: 8.h),
+                     Expanded(
+                       child: _buildPatientContent(state),
+@@ -556,6 +568,13 @@
+       bluetoothRefreshToken: _bluetoothRefreshToken,
+       useLocalRecoveryCache: true,
+       showProgramActions: false,
++      onRewardProgressReceived: (progress) {
++        return const NodeRewardProgressStore().syncFromDevice(
++          clinicId: state.link!.clinicId,
++          patientId: state.link!.patientId,
++          progress: progress,
++        );
++      },
+       onRecoveryProgressReceived: (date, entries) {
+         return context.read<PatientCubit>().saveRecoveryProgress(
+               date: date,
+diff --git a/lib/LoginComp/logic/provider/provider_cubit.dart b/lib/LoginComp/logic/provider/provider_cubit.dart
+--- a/lib/LoginComp/logic/provider/provider_cubit.dart
++++ b/lib/LoginComp/logic/provider/provider_cubit.dart
+@@ -23,6 +23,9 @@
+ 
+   String? _clinicId;
+   String? _watchedPatientId;
++
++  /// The clinic currently loaded for this provider (not a demo ID guess).
++  String? get activeClinicId => _clinicId;
+ 
+   ProviderCubit({
+     required this.repository,
+diff --git a/lib/GetStarted/provider_main_screen.dart b/lib/GetStarted/provider_main_screen.dart
+--- a/lib/GetStarted/provider_main_screen.dart
++++ b/lib/GetStarted/provider_main_screen.dart
+@@ -15,6 +15,7 @@
+ import '../Bluetooth/node_ble_file_transfer_service.dart';
+ import '../Bluetooth/recovery_program_file_formatter.dart';
+ import 'provider_patient_invite_button.dart';
++import '../Rewards/node_reward_progress.dart';
+ 
+ class ProviderMainScreen extends StatefulWidget {
+   final String? clinicCode;
+@@ -274,15 +275,37 @@
+ 
+     final String fileContent;
+     try {
++      final clinicId = context.read<ProviderCubit>().activeClinicId;
++      if (clinicId == null) {
++        throw StateError('No clinic selected for programming.');
++      }
++      // Fetch from the server rather than using a potentially stale UI/cache.
++      final rewards = await const NodeRewardProgressStore().loadForProgramming(
++        clinicId: clinicId,
++        patientId: selectedPatient.id,
++      );
++      if (!mounted) return;
++      if (context.read<ProviderCubit>().state.selectedUser?.id !=
++          selectedPatient.id) {
++        throw StateError('Patient changed during device programming. Try again.');
++      }
+       fileContent = RecoveryProgramFileFormatter.build(
+         medications: state.selectedMedications,
+         prompts: activePrompts,
+         generatedAt: today,
+         fallbackStartDate: patientStartDate,
+-      );
+-    } on MedicationScheduleException catch (error) {
+-      ScaffoldMessenger.of(context)
+-          .showSnackBar(SnackBar(content: Text(error.message)));
++        rewardProgress: rewards,
++      );
++    } catch (error, stackTrace) {
++      debugPrint('PROVIDER BLE: Could not prepare safe transfer: $error');
++      debugPrintStack(stackTrace: stackTrace);
++      if (mounted) {
++        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
++          content: Text(error is MedicationScheduleException
++              ? error.message
++              : 'Reward balance not verified; nothing was sent: $error'),
++        ));
++      }
+       return;
+     }
+ 
+@@ -390,6 +413,7 @@
+           builder: (context, state) {
+             final users = state.users;
+             final selectedUser = state.selectedUser;
++            final clinicId = context.read<ProviderCubit>().activeClinicId;
+ 
+             final selectedUserId = selectedUser != null &&
+                     users.any((user) => user.id == selectedUser.id)
+@@ -545,6 +569,14 @@
+                   ),
+                 ],
+ 
++                if (selectedUser != null && clinicId != null) ...[
++                  NodeRewardProgressPanel(
++                    key: ValueKey('rewards:$clinicId/${selectedUser.id}'),
++                    clinicId: clinicId,
++                    patientId: selectedUser.id,
++                  ),
++                  SizedBox(height: 8.h),
++                ],
+                 SizedBox(height: 16.h),
+ 
+                 // ---------------------------------------------------------
+@@ -562,15 +594,27 @@
+                         )
+                       : CalendarWidget(
+                           key: ValueKey(
+-                              'provider:${widget.clinicCode}:${selectedUser.id}'),
++                              'provider:$clinicId:${selectedUser.id}'),
+                           bluetoothRefreshToken: _calendarRefreshToken,
+-                          dataOwnerId: selectedUser.id,
++                          dataOwnerId: clinicId == null
++                              ? selectedUser.id
++                              : '$clinicId/${selectedUser.id}',
+                           prompts: state.selectedPrompts,
+                           medications: state.selectedMedications,
+                           StartDate: selectedUser.startDate ?? DateTime.now(),
+                           externalRecoveryProgress: state.recoveryMap,
+                           useLocalRecoveryCache: false,
+                           showProgramActions: false,
++                          onRewardProgressReceived: (progress) {
++                            if (clinicId == null) {
++                              throw StateError('No active provider clinic.');
++                            }
++                            return const NodeRewardProgressStore().syncFromDevice(
++                              clinicId: clinicId,
++                              patientId: selectedUser.id,
++                              progress: progress,
++                            );
++                          },
+                           onRecoveryProgressReceived: (date, entries) {
+                             return context
+                                 .read<ProviderCubit>()
+diff --git a/lib/GetStarted/summary_screen.dart b/lib/GetStarted/summary_screen.dart
+--- a/lib/GetStarted/summary_screen.dart
++++ b/lib/GetStarted/summary_screen.dart
+@@ -14,6 +14,9 @@
+ import '../models/counseling_question.dart';
+ import '../Bluetooth/recovery_program_file_formatter.dart';
+ import '../Bluetooth/node_ble_file_transfer_service.dart';
++import 'package:flutter_bloc/flutter_bloc.dart';
++import '../LoginComp/logic/provider/provider_cubit.dart';
++import '../Rewards/node_reward_progress.dart';
+ 
+ class RecoverySummaryScreen extends StatefulWidget {
+   final List<CounselingQuestion> prompts;
+@@ -43,7 +46,7 @@
+     );
+   }
+ 
+-  Future<String> _saveDataToFile() async {
++  Future<String> _saveDataToFile(NodeRewardProgress rewards) async {
+     try {
+       final directory = await getApplicationDocumentsDirectory();
+       final file = File('${directory.path}/user_responses.txt');
+@@ -51,6 +54,7 @@
+       final fileContent = RecoveryProgramFileFormatter.build(
+         medications: widget.medications,
+         prompts: widget.prompts,
++        rewardProgress: rewards,
+       );
+ 
+       await file.writeAsString(
+@@ -115,7 +119,28 @@
+                         throw StateError(
+                             'No NODE device is connected. Nothing was sent.');
+                       }
+-                      final fileContent = await _saveDataToFile();
++                      // This legacy setup screen must not overwrite an
++                      // existing device with an unknown reward balance.
++                      ProviderCubit? provider;
++                      try {
++                        provider = context.read<ProviderCubit>();
++                      } catch (_) {
++                        // Not opened from a provider's clinic session.
++                      }
++                      final clinicId = provider?.activeClinicId;
++                      final patientId = provider?.state.selectedUser?.id;
++                      if (clinicId == null || patientId == null) {
++                        throw StateError(
++                          'Open the Provider Dashboard, select the patient, '
++                          'and program NODE there to preserve reward totals.',
++                        );
++                      }
++                      final rewards = await const NodeRewardProgressStore()
++                          .loadForProgramming(
++                        clinicId: clinicId,
++                        patientId: patientId,
++                      );
++                      final fileContent = await _saveDataToFile(rewards);
+                       await sendFileToDevice(device, fileContent);
+                       if (!context.mounted) return;
+                       Navigator.pushNamedAndRemoveUntil(
+diff --git a/firestore.rules b/firestore.rules
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -79,6 +79,14 @@
+           // the backend can verify the permanent link and validate each entry.
+           allow create, update, delete: if isActiveClinicMember(clinicId);
+         }
++
++        // Reward snapshots are readable by the same two roles, but can only
++        // be written by the validating syncNodeRewardProgress Cloud Function.
++        match /rewardState/{rewardDocumentId} {
++          allow read: if isActiveClinicMember(clinicId)
++              || isLinkedPatient(clinicId, patientId);
++          allow create, update, delete: if false;
++        }
+       }
+     }
+ 
+diff --git a/functions/index.js b/functions/index.js
+--- a/functions/index.js
++++ b/functions/index.js
+@@ -643,3 +643,77 @@
+ 
+   return {saved: sanitizedEntries.length, date: dateKey};
+ });
++
++// Sync a whole NODE reward snapshot, never an arbitrary token increment.
++// Firmware must persist and increment the revision for EVERY reward change;
++// stale/replayed logs and old programming snapshots cannot overwrite new ones.
++exports.syncNodeRewardProgress = onCall(async (request) => {
++  const auth = requireAuthenticated(request);
++  const data = request.data || {};
++  const clinicId = requireString(data, "clinicId", "Clinic ID", 150);
++  const patientId = requireString(data, "patientId", "Patient ID", 150);
++  if (clinicId.includes("/") || patientId.includes("/")) {
++    throw new HttpsError("invalid-argument", "Clinic and patient IDs are invalid.");
++  }
++
++  function checkInteger(field, max) {
++    const value = data[field];
++    if (!Number.isSafeInteger(value) || value < 0 || value > max) {
++      throw new HttpsError("invalid-argument", `${field} is invalid.`);
++    }
++    return value;
++  }
++
++  const revision = checkInteger("revision", 1000000000000);
++  const tokens = checkInteger("tokens", 1000000000);
++  const currentStreak = checkInteger("currentStreak", 1000000);
++  const bestStreak = checkInteger("bestStreak", 1000000);
++  if (bestStreak < currentStreak) {
++    throw new HttpsError("invalid-argument", "Best streak cannot be smaller than current streak.");
++  }
++
++  const patientRef = db.doc(`clinics/${clinicId}/patients/${patientId}`);
++  const rewardsRef = patientRef.collection("rewardState").doc("current");
++  const memberRef = db.doc(`clinics/${clinicId}/members/${auth.uid}`);
++  const linkRef = db.doc(`patientLinks/${auth.uid}`);
++
++  return db.runTransaction(async (transaction) => {
++    const [patient, previous, membership, link] = await Promise.all([
++      transaction.get(patientRef),
++      transaction.get(rewardsRef),
++      transaction.get(memberRef),
++      transaction.get(linkRef),
++    ]);
++
++    if (!patient.exists) {
++      throw new HttpsError("not-found", "The recovery plan no longer exists.");
++    }
++    const isProvider = membership.exists && membership.data().active === true;
++    const isPatient = link.exists &&
++      link.data().permanent === true &&
++      link.data().clinicId === clinicId &&
++      link.data().patientId === patientId &&
++      patient.data().linkedPatientUid === auth.uid;
++    if (!isProvider && !isPatient) {
++      throw new HttpsError("permission-denied", "This patient is not linked to your account.");
++    }
++
++    const currentRevision = previous.exists &&
++      Number.isSafeInteger(previous.data().revision)
++      ? previous.data().revision : -1;
++    if (revision <= currentRevision) {
++      return {saved: false, revision: currentRevision};
++    }
++
++    transaction.set(rewardsRef, {
++      revision,
++      tokens,
++      currentStreak,
++      bestStreak,
++      syncedByUid: auth.uid,
++      source: "node-ble-log",
++      updatedAt: Timestamp.now(),
++    });
++    return {saved: true, revision};
++  });
++});
+diff --git a/lib/Rewards/node_reward_progress.dart b/lib/Rewards/node_reward_progress.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/Rewards/node_reward_progress.dart
+@@ -0,0 +1,241 @@
++import 'package:cloud_firestore/cloud_firestore.dart';
++import 'package:cloud_functions/cloud_functions.dart';
++import 'package:flutter/material.dart';
++
++/// A snapshot of the rewards saved on NODE, not a recalculation of activity.
++/// The firmware must persist the revision and increment it on every change.
++@immutable
++class NodeRewardProgress {
++  final int revision;
++  final int tokens;
++  final int currentStreak;
++  final int bestStreak;
++
++  const NodeRewardProgress({
++    required this.revision,
++    required this.tokens,
++    required this.currentStreak,
++    required this.bestStreak,
++  });
++
++  const NodeRewardProgress.empty()
++      : revision = 0,
++        tokens = 0,
++        currentStreak = 0,
++        bestStreak = 0;
++
++  static int _nonnegative(dynamic value) {
++    if (value is int && value >= 0) return value;
++    return 0;
++  }
++
++  factory NodeRewardProgress.fromFirestore(Map<String, dynamic>? data) {
++    return NodeRewardProgress(
++      revision: _nonnegative(data?['revision']),
++      tokens: _nonnegative(data?['tokens']),
++      currentStreak: _nonnegative(data?['currentStreak']),
++      bestStreak: _nonnegative(data?['bestStreak']),
++    );
++  }
++
++  /// Use the SAME single-line format for the programming file and BLE log:
++  /// Reward State: revision=12 tokens=25 streak=3 best=7
++  String toWireLine() =>
++      'Reward State: revision=$revision tokens=$tokens '
++      'streak=$currentStreak best=$bestStreak';
++
++  static final RegExp _wirePattern = RegExp(
++    r'^Reward State:\s*revision=(\d+)\s+tokens=(\d+)\s+streak=(\d+)\s+best=(\d+)\s*$',
++    caseSensitive: false,
++  );
++
++  /// Ignore incomplete BLE chunks. Return the LAST complete snapshot in a log.
++  static NodeRewardProgress? fromDeviceLog(String log) {
++    final end = log.lastIndexOf('\n');
++    if (end < 0) return null;
++
++    final completeLines = log.substring(0, end + 1).split('\n');
++    for (final line in completeLines.reversed) {
++      final match = _wirePattern.firstMatch(line.trim());
++      if (match == null) continue;
++      final numbers = [
++        for (var i = 1; i <= 4; i++) int.tryParse(match.group(i)!),
++      ];
++      if (numbers.any((n) => n == null)) continue;
++      final revision = numbers[0]!;
++      final tokens = numbers[1]!;
++      final current = numbers[2]!;
++      final best = numbers[3]!;
++      if (best < current) continue;
++      return NodeRewardProgress(
++        revision: revision,
++        tokens: tokens,
++        currentStreak: current,
++        bestStreak: best,
++      );
++    }
++    return null;
++  }
++}
++
++class NodeRewardProgressStore {
++  const NodeRewardProgressStore();
++
++  DocumentReference<Map<String, dynamic>> _document(
++    String clinicId,
++    String patientId,
++  ) {
++    if (clinicId.trim().isEmpty || patientId.trim().isEmpty ||
++        clinicId.contains('/') || patientId.contains('/')) {
++      throw ArgumentError('A valid clinic and patient must be selected.');
++    }
++    return FirebaseFirestore.instance
++        .collection('clinics')
++        .doc(clinicId)
++        .collection('patients')
++        .doc(patientId)
++        .collection('rewardState')
++        .doc('current');
++  }
++
++  Stream<NodeRewardProgress?> watch({
++    required String clinicId,
++    required String patientId,
++  }) {
++    return _document(clinicId, patientId).snapshots().map(
++          (snapshot) => snapshot.exists
++              ? NodeRewardProgress.fromFirestore(snapshot.data())
++              : null,
++        );
++  }
++
++  /// Never use an offline Firestore cache when reprogramming a device.
++  Future<NodeRewardProgress> loadForProgramming({
++    required String clinicId,
++    required String patientId,
++  }) async {
++    final snapshot = await _document(clinicId, patientId).get(
++      const GetOptions(source: Source.server),
++    );
++    if (!snapshot.exists) return const NodeRewardProgress.empty();
++    return NodeRewardProgress.fromFirestore(snapshot.data());
++  }
++
++  /// The backend accepts only a strictly newer device revision. A replayed
++  /// BLE log must not roll tokens or a streak back to an older value.
++  Future<void> syncFromDevice({
++    required String clinicId,
++    required String patientId,
++    required NodeRewardProgress progress,
++  }) async {
++    final function = FirebaseFunctions.instanceFor(region: 'us-central1')
++        .httpsCallable('syncNodeRewardProgress');
++    await function.call<Map<String, dynamic>>({
++      'clinicId': clinicId,
++      'patientId': patientId,
++      'revision': progress.revision,
++      'tokens': progress.tokens,
++      'currentStreak': progress.currentStreak,
++      'bestStreak': progress.bestStreak,
++    });
++  }
++}
++
++/// Shared live widget for both patient and provider dashboards.
++class NodeRewardProgressPanel extends StatefulWidget {
++  final String clinicId;
++  final String patientId;
++
++  const NodeRewardProgressPanel({
++    super.key,
++    required this.clinicId,
++    required this.patientId,
++  });
++
++  @override
++  State<NodeRewardProgressPanel> createState() =>
++      _NodeRewardProgressPanelState();
++}
++
++class _NodeRewardProgressPanelState extends State<NodeRewardProgressPanel> {
++  late Stream<NodeRewardProgress?> _progressStream;
++
++  @override
++  void initState() {
++    super.initState();
++    _updateStream();
++  }
++
++  @override
++  void didUpdateWidget(covariant NodeRewardProgressPanel oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (widget.clinicId != oldWidget.clinicId ||
++        widget.patientId != oldWidget.patientId) {
++      _updateStream();
++    }
++  }
++
++  void _updateStream() {
++    _progressStream = const NodeRewardProgressStore().watch(
++      clinicId: widget.clinicId,
++      patientId: widget.patientId,
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return StreamBuilder<NodeRewardProgress?>(
++      stream: _progressStream,
++      builder: (context, snapshot) {
++        String? status;
++        final progress = snapshot.data;
++        if (snapshot.hasError) {
++          status = 'Rewards unavailable: ${snapshot.error}';
++        } else if (snapshot.connectionState == ConnectionState.waiting &&
++            !snapshot.hasData) {
++          status = 'Loading rewards...';
++        } else if (progress == null) {
++          status = 'No device reward totals synced yet';
++        }
++
++        return Card(
++          margin: EdgeInsets.zero,
++          child: Padding(
++            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                const Text('Recovery rewards',
++                    style: TextStyle(fontWeight: FontWeight.w700)),
++                const SizedBox(height: 5),
++                if (status != null)
++                  Text(status, style: Theme.of(context).textTheme.bodySmall)
++                else
++                  Wrap(
++                    spacing: 14,
++                    runSpacing: 5,
++                    children: [
++                      _stat(Icons.stars_outlined, 'Tokens', progress!.tokens),
++                      _stat(Icons.local_fire_department_outlined,
++                          'Current streak', progress.currentStreak),
++                      _stat(Icons.emoji_events_outlined,
++                          'Best streak', progress.bestStreak),
++                    ],
++                  ),
++              ],
++            ),
++          ),
++        );
++      },
++    );
++  }
++
++  Widget _stat(IconData icon, String label, int value) => Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Icon(icon, size: 18),
++          const SizedBox(width: 4),
++          Text('$label: $value'),
++        ],
++      );
++}
+diff --git a/test/node_reward_progress_test.dart b/test/node_reward_progress_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/node_reward_progress_test.dart
+@@ -0,0 +1,69 @@
++import 'package:flutter_test/flutter_test.dart';
++import '../lib/Rewards/node_reward_progress.dart';
++import '../lib/Bluetooth/recovery_program_file_formatter.dart';
++import '../lib/models/medication.dart';
++
++void main() {
++  test('reward record is preserved by the programming format', () {
++    const progress = NodeRewardProgress(
++      revision: 12,
++      tokens: 25,
++      currentStreak: 3,
++      bestStreak: 7,
++    );
++    expect(progress.toWireLine(),
++        'Reward State: revision=12 tokens=25 streak=3 best=7');
++    final parsed = NodeRewardProgress.fromDeviceLog(
++        'Date: 2026-11-18\n${progress.toWireLine()}\nEOF\n');
++    expect(parsed?.revision, 12);
++    expect(parsed?.tokens, 25);
++    expect(parsed?.currentStreak, 3);
++    expect(parsed?.bestStreak, 7);
++  });
++
++  test('programming file carries existing tokens and streaks', () {
++    final wire = RecoveryProgramFileFormatter.build(
++      medications: [
++        Medication(
++          id: 'test',
++          name: 'Test',
++          dose: '1 unit',
++          frequency: 'Once daily',
++          times: '9:00 AM',
++          numDays: 2,
++          startDate: DateTime(2026, 11, 19),
++        ),
++      ],
++      prompts: const [],
++      generatedAt: DateTime(2026, 11, 18),
++      rewardProgress: const NodeRewardProgress(
++        revision: 12, tokens: 25, currentStreak: 3, bestStreak: 7,
++      ),
++    );
++    expect(wire, contains('Reward State: revision=12 tokens=25 streak=3 best=7\n'));
++    expect(wire, contains('Medication: Test\n'));
++  });
++
++  test('partial BLE line cannot be uploaded as a completed snapshot', () {
++    expect(NodeRewardProgress.fromDeviceLog(
++        'Date: 2026-11-18\nReward State: revision=12 tokens=25'), isNull);
++  });
++
++  test('latest complete state wins over older repeated log entries', () {
++    final parsed = NodeRewardProgress.fromDeviceLog(
++      'Reward State: revision=3 tokens=4 streak=1 best=2\n'
++      'Reward State: revision=4 tokens=7 streak=2 best=2\n',
++    );
++    expect(parsed?.revision, 4);
++    expect(parsed?.tokens, 7);
++  });
++
++  test('reject logically impossible streak snapshot', () {
++    expect(
++      NodeRewardProgress.fromDeviceLog(
++        'Reward State: revision=1 tokens=5 streak=6 best=2\n',
++      ),
++      isNull,
++    );
++  });
++}

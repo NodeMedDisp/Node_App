@@ -15,6 +15,7 @@ import 'provider_program_editor_screen.dart';
 import '../Bluetooth/node_ble_file_transfer_service.dart';
 import '../Bluetooth/recovery_program_file_formatter.dart';
 import 'provider_patient_invite_button.dart';
+import '../Rewards/node_reward_progress.dart';
 
 class ProviderMainScreen extends StatefulWidget {
   final String? clinicCode;
@@ -274,15 +275,37 @@ class _ProviderMainScreenState extends State<ProviderMainScreen> {
 
     final String fileContent;
     try {
+      final clinicId = context.read<ProviderCubit>().activeClinicId;
+      if (clinicId == null) {
+        throw StateError('No clinic selected for programming.');
+      }
+      // Fetch from the server rather than using a potentially stale UI/cache.
+      final rewards = await const NodeRewardProgressStore().loadForProgramming(
+        clinicId: clinicId,
+        patientId: selectedPatient.id,
+      );
+      if (!mounted) return;
+      if (context.read<ProviderCubit>().state.selectedUser?.id !=
+          selectedPatient.id) {
+        throw StateError('Patient changed during device programming. Try again.');
+      }
       fileContent = RecoveryProgramFileFormatter.build(
         medications: state.selectedMedications,
         prompts: activePrompts,
         generatedAt: today,
         fallbackStartDate: patientStartDate,
+        rewardProgress: rewards,
       );
-    } on MedicationScheduleException catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (error, stackTrace) {
+      debugPrint('PROVIDER BLE: Could not prepare safe transfer: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is MedicationScheduleException
+              ? error.message
+              : 'Reward balance not verified; nothing was sent: $error'),
+        ));
+      }
       return;
     }
 
@@ -390,6 +413,7 @@ class _ProviderMainScreenState extends State<ProviderMainScreen> {
           builder: (context, state) {
             final users = state.users;
             final selectedUser = state.selectedUser;
+            final clinicId = context.read<ProviderCubit>().activeClinicId;
 
             final selectedUserId = selectedUser != null &&
                     users.any((user) => user.id == selectedUser.id)
@@ -545,6 +569,14 @@ class _ProviderMainScreenState extends State<ProviderMainScreen> {
                   ),
                 ],
 
+                if (selectedUser != null && clinicId != null) ...[
+                  NodeRewardProgressPanel(
+                    key: ValueKey('rewards:$clinicId/${selectedUser.id}'),
+                    clinicId: clinicId,
+                    patientId: selectedUser.id,
+                  ),
+                  SizedBox(height: 8.h),
+                ],
                 SizedBox(height: 16.h),
 
                 // ---------------------------------------------------------
@@ -562,15 +594,27 @@ class _ProviderMainScreenState extends State<ProviderMainScreen> {
                         )
                       : CalendarWidget(
                           key: ValueKey(
-                              'provider:${widget.clinicCode}:${selectedUser.id}'),
+                              'provider:$clinicId:${selectedUser.id}'),
                           bluetoothRefreshToken: _calendarRefreshToken,
-                          dataOwnerId: selectedUser.id,
+                          dataOwnerId: clinicId == null
+                              ? selectedUser.id
+                              : '$clinicId/${selectedUser.id}',
                           prompts: state.selectedPrompts,
                           medications: state.selectedMedications,
                           StartDate: selectedUser.startDate ?? DateTime.now(),
                           externalRecoveryProgress: state.recoveryMap,
                           useLocalRecoveryCache: false,
                           showProgramActions: false,
+                          onRewardProgressReceived: (progress) {
+                            if (clinicId == null) {
+                              throw StateError('No active provider clinic.');
+                            }
+                            return const NodeRewardProgressStore().syncFromDevice(
+                              clinicId: clinicId,
+                              patientId: selectedUser.id,
+                              progress: progress,
+                            );
+                          },
                           onRecoveryProgressReceived: (date, entries) {
                             return context
                                 .read<ProviderCubit>()

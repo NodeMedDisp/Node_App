@@ -24,6 +24,9 @@ class ProviderCubit extends Cubit<ProviderState> {
   String? _clinicId;
   String? _watchedPatientId;
 
+  /// The clinic currently loaded for this provider (not a demo ID guess).
+  String? get activeClinicId => _clinicId;
+
   ProviderCubit({
     required this.repository,
   }) : super(const ProviderState());
