@@ -1,0 +1,12 @@
+diff --git a/lib/HomePage/calendar_widg.dart b/lib/HomePage/calendar_widg.dart
+--- a/lib/HomePage/calendar_widg.dart
++++ b/lib/HomePage/calendar_widg.dart
+@@ -509,7 +509,7 @@
+     setState(() {
+       String chunk = utf8.decode(data);
+       fileContent += chunk;
+-      _parseProgressData(fileContent);
++      _parseProgressData(fileContent.replaceAll('EOF', ''));
+       _writeRecoveryDataFile(fileContent);
+     });
+   }

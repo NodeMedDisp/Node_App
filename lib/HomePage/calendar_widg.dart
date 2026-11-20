@@ -509,7 +509,7 @@ class CalendarWidgetState extends State<CalendarWidget> {
     setState(() {
       String chunk = utf8.decode(data);
       fileContent += chunk;
-      _parseProgressData(fileContent);
+      _parseProgressData(fileContent.replaceAll('EOF', ''));
       _writeRecoveryDataFile(fileContent);
     });
   }
