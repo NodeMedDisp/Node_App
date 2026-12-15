@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart'; // Add permission handler
@@ -22,13 +23,17 @@ class _BleScannerState extends State<BleScanner> {
 
   // Function to request necessary permissions
   Future<void> requestPermissions() async {
+    // Apple presents its own Bluetooth prompt through CoreBluetooth.
+    // Android BLUETOOTH_SCAN/CONNECT do not exist on iOS.
+    if (kIsWeb || defaultTargetPlatform == TargetPlatform.iOS) {
+      startScanning();
+      return;
+    }
     try {
-      // Request Bluetooth and location permissions
       Map<Permission, PermissionStatus> statuses = await [
         Permission.bluetoothScan,
         Permission.bluetoothConnect,
         Permission.locationWhenInUse,
-        Permission.bluetoothAdvertise,
       ].request();
 
       // Check if all permissions are granted
@@ -92,18 +97,16 @@ class _BleScannerState extends State<BleScanner> {
       scanSubscription = FlutterBluePlus.scanResults.listen((results) {
         for (ScanResult result in results) {
           try {
-            // Ensure the device has a name (platformName) and is not already in the list
-            if (!devicelist.contains(result.device.platformName) &&
-                result.device.platformName.isNotEmpty) {
-              if (mounted) {
-                // Ensure the widget is still mounted before calling setState
-                setState(() {
-                  devicelist.add(result.device
-                      .platformName); // Add device platformName to the list
-                });
-              }
-              print(
-                  "Device found: ${result.device.platformName}"); // Print device platformName
+            // NODE hardware sometimes advertises without a local name;
+            // iOS reports a platform-specific UUID instead of an Android MAC.
+            final name = result.device.platformName.isNotEmpty
+                ? result.device.platformName
+                : (result.advertisementData.advName.isNotEmpty
+                    ? result.advertisementData.advName
+                    : 'NODE ${result.device.remoteId}');
+            if (!devicelist.contains(name) && mounted) {
+              setState(() => devicelist.add(name));
+              print('Device found: $name');
             }
           } catch (e) {
             // Log any errors that occur while processing the scan results

@@ -161,9 +161,10 @@ class _BLEScannerWidgetState extends State<BLEScannerWidget> {
     });
 
     debugPrint("DEBUG: Starting BLE scan...");
-    debugPrint("SCAN: ${await Permission.bluetoothScan.status}");
-    debugPrint("CONNECT: ${await Permission.bluetoothConnect.status}");
-    debugPrint("ADVERTISE: ${await Permission.bluetoothAdvertise.status}");
+    if (Platform.isAndroid) {
+      debugPrint("SCAN: ${await Permission.bluetoothScan.status}");
+      debugPrint("CONNECT: ${await Permission.bluetoothConnect.status}");
+    }
 
     await FlutterBluePlus.startScan(
       timeout: const Duration(seconds: 30),

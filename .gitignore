@@ -1,19 +1,4 @@
-<<<<<<< HEAD
-gradle-wrapper.jar
-/.gradle
-/captures/
-/gradlew
-/gradlew.bat
-/local.properties
-GeneratedPluginRegistrant.java
-
-# Remember to never publicly share your keystore.
-# See https://flutter.dev/to/reference-keystore
-key.properties
-**/*.keystore
-**/*.jks
-=======
-# Miscellaneous
+# Flutter/Dart, IDE and generated artifacts
 *.class
 *.log
 *.pyc
@@ -24,19 +9,10 @@ key.properties
 .history
 .svn/
 migrate_working_dir/
-
-# IntelliJ related
 *.iml
 *.ipr
 *.iws
 .idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
@@ -46,14 +22,26 @@ migrate_working_dir/
 .pub/
 /build/
 
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
+# Local Android/Gradle files and artifacts
+.gradle/
+**/.gradle/
+/captures/
+/local.properties
+**/local.properties
 /android/app/debug
 /android/app/profile
 /android/app/release
->>>>>>> 5848c3b (Login and initiation of app with logout)
+GeneratedPluginRegistrant.java
+
+# Signing credentials and private Firebase iOS configuration
+key.properties
+**/*.keystore
+**/*.jks
+**/*.p12
+**/*.mobileprovision
+**/AuthKey_*.p8
+/ios/Runner/GoogleService-Info.plist
+
+# Release symbols
+app.*.symbols
+app.*.map.json

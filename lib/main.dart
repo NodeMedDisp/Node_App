@@ -23,7 +23,6 @@ Future<void> main() async {
   }
 
   await Hive.initFlutter();
-  await clearHiveBoxForTesting();
   await Hive.openBox<Map>('calendarData');
   await Hive.openBox<Map>('promptsData');
   await Hive.openBox<Map>('medicationsData');
@@ -131,20 +130,5 @@ class MyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       initialRoute: initialRoute,
     );
-  }
-}
-
-/// Retained from the current main branch. Remove this test-only cleanup once
-/// prompts and medications no longer need to be reset on every app start.
-Future<void> clearHiveBoxForTesting() async {
-  const boxNames = <String>[
-    'promptsData',
-    'medicationsData',
-  ];
-
-  for (final boxName in boxNames) {
-    if (await Hive.boxExists(boxName)) {
-      await Hive.deleteBoxFromDisk(boxName);
-    }
   }
 }

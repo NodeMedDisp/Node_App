@@ -1,0 +1,80 @@
+# One Apple Developer Program account covers both workflows.
+# IMPORTANT: Replace "node-app-store-connect" with your actual Codemagic
+# App Store Connect integration name, and add the IOS_FIREBASE_PLIST_B64 secret
+# in a Codemagic environment variable group called node_ios_secrets.
+workflows:
+  node-ios-testflight:
+    name: Node iPhone - TestFlight
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: node-app-store-connect
+    environment:
+      groups:
+        - node_ios_secrets
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.nodemeddisp.node
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Configure iOS Firebase and Google Sign-In
+        script: python3 tool/prepare_node_ios.py
+      - name: Generate the Node capybara icon
+        script: dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
+      - name: Install iOS pods
+        script: cd ios && pod install
+      - name: Set up Apple code signing
+        script: xcode-project use-profiles
+      - name: Build signed iPhone IPA
+        script: |
+          flutter build ipa --release \
+            --build-number="$(date -u +%s)" \
+            --export-options-plist="$HOME/export_options.plist"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/archive/*.xcarchive
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false
+
+  node-ios-adhoc:
+    name: Node iPhone - Ad Hoc
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: node-app-store-connect
+    environment:
+      groups:
+        - node_ios_secrets
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: com.nodemeddisp.node
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Configure iOS Firebase and Google Sign-In
+        script: python3 tool/prepare_node_ios.py
+      - name: Generate the Node capybara icon
+        script: dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
+      - name: Install iOS pods
+        script: cd ios && pod install
+      - name: Set up Apple code signing
+        script: xcode-project use-profiles
+      - name: Build signed Ad Hoc IPA
+        script: |
+          flutter build ipa --release \
+            --build-number="$(date -u +%s)" \
+            --export-options-plist="$HOME/export_options.plist"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
