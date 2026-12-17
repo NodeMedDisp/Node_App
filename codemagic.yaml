@@ -3,6 +3,63 @@
 # App Store Connect integration name, and add the IOS_FIREBASE_PLIST_B64 secret
 # in a Codemagic environment variable group called node_ios_secrets.
 workflows:
+  node-ios-free-sideload:
+    name: Node iPhone - Free Sideload (Unsigned IPA)
+    # This workflow requires NO Apple Developer Program membership,
+    # App Store Connect API key, or Apple provisioning profiles.
+    # It produces an UNSIGNED IPA: the iPhone owner's local Sideloadly
+    # installation must sign it with a working free Apple Account.
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - node_ios_secrets
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Configure NODE Firebase and Google Sign-In
+        script: python3 tool/prepare_node_ios.py
+      - name: Generate capybara iOS icon
+        script: dart run flutter_launcher_icons -f flutter_launcher_icons_ios.yaml
+      - name: Install iOS CocoaPods
+        script: cd ios && pod install
+      - name: Build unsigned release for a physical iPhone
+        script: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign \
+            --build-number="$(date -u +%s)"
+      - name: Package the unsigned app as a Sideloadly IPA
+        script: |
+          set -euo pipefail
+          APP="$CM_BUILD_DIR/build/ios/iphoneos/Runner.app"
+          OUTPUT="$CM_BUILD_DIR/build/ios/ipa"
+          IPA="$OUTPUT/Node-unsigned-for-Sideloadly.ipa"
+          if [ ! -d "$APP" ]; then
+            echo "ERROR: Expected iPhone app at $APP" >&2
+            exit 1
+          fi
+          mkdir -p "$OUTPUT"
+          STAGING="$(mktemp -d)"
+          trap 'rm -rf "$STAGING"' EXIT
+          mkdir -p "$STAGING/Payload"
+          cp -R "$APP" "$STAGING/Payload/Runner.app"
+          (
+            cd "$STAGING"
+            /usr/bin/zip -qry "$IPA" Payload
+          )
+          /usr/bin/unzip -t "$IPA" >/dev/null
+          /usr/bin/shasum -a 256 "$IPA" > "$IPA.sha256"
+          echo "Created UNSIGNED IPA: $IPA"
+          echo "This IPA MUST be signed and installed by Sideloadly on a"
+          echo "computer physically near the target iPhone."
+    artifacts:
+      - build/ios/ipa/Node-unsigned-for-Sideloadly.ipa
+      - build/ios/ipa/Node-unsigned-for-Sideloadly.ipa.sha256
+      - /tmp/xcodebuild_logs/*.log
+
   node-ios-testflight:
     name: Node iPhone - TestFlight
     max_build_duration: 120
